@@ -66,6 +66,10 @@ class User(Base):
     # never changes, so we store it once linked and match on it thereafter.
     google_sub: Mapped[str | None] = mapped_column(String(64), unique=True, default=None)
 
+    # Google Groups membership. Stored as comma-separated emails for easy querying.
+    # Updated on each Google sign-in.
+    groups: Mapped[str | None] = mapped_column(String(2000), default=None)
+
     # Brute-force protection
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, default=None)

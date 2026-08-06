@@ -35,6 +35,20 @@ GOOGLE_ISSUERS = {"https://accounts.google.com", "accounts.google.com"}
 # ID token from Google directly and we only verify it. If you later add the
 # redirect flow, you will need GOOGLE_CLIENT_SECRET and a redirect URI here.
 
+# --- Google Groups ---------------------------------------------------------
+GOOGLE_GROUPS_ENABLED = os.getenv("GOOGLE_GROUPS_ENABLED", "false").lower() == "true"
+GOOGLE_SERVICE_ACCOUNT_KEY_PATH = os.getenv("GOOGLE_SERVICE_ACCOUNT_KEY_PATH", "")
+REQUIRED_ADMIN_GROUPS = [
+    g.strip().lower()
+    for g in os.getenv("REQUIRED_ADMIN_GROUPS", "").split(",")
+    if g.strip()
+]
+REQUIRED_VIEWER_GROUPS = [
+    g.strip().lower()
+    for g in os.getenv("REQUIRED_VIEWER_GROUPS", "").split(",")
+    if g.strip()
+]
+
 # --- Frontend --------------------------------------------------------------
 CORS_ORIGINS = [
     o.strip()

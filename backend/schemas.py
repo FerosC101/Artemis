@@ -53,6 +53,7 @@ class UserOut(BaseModel):
     has_password: bool = False
     has_google: bool = False
     must_change_password: bool = False
+    groups: list[str] = []  # Google Groups membership
     last_login_at: datetime | None = None
 
 

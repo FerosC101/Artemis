@@ -19,6 +19,8 @@ existing account by email — an admin already vouched for that address.
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
+from pathlib import Path
+import json
 
 import bcrypt
 import jwt
@@ -32,6 +34,31 @@ from sqlalchemy.orm import Session
 import config
 import database
 from database import User
+
+# Google API client will be lazy-loaded if Groups are enabled
+_admin_service = None
+
+def _get_admin_service():
+    """Lazy-load the Google Admin Directory API client."""
+    global _admin_service
+    if _admin_service is not None:
+        return _admin_service
+    if not config.GOOGLE_GROUPS_ENABLED or not config.GOOGLE_SERVICE_ACCOUNT_KEY_PATH:
+        return None
+    try:
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+        
+        scope = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
+        creds = service_account.Credentials.from_service_account_file(
+            config.GOOGLE_SERVICE_ACCOUNT_KEY_PATH,
+            scopes=[scope],
+        )
+        _admin_service = build("admin", "directory_v1", credentials=creds)
+        return _admin_service
+    except Exception as e:
+        print(f"[Groups] Failed to initialize Admin API: {e}")
+        return None
 
 # ---------------------------------------------------------------------------
 # PASSWORDS
@@ -230,3 +257,46 @@ def authenticate_google(db: Session, claims: dict[str, Any]) -> User:
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
     return user
+
+
+def fetch_user_groups(email: str) -> list[str]:
+    """
+    Fetch the user's Google Groups from the Admin Directory API.
+    Returns a list of group email addresses (lowercase).
+    """
+    if not config.GOOGLE_GROUPS_ENABLED:
+        return []
+    
+    admin_service = _get_admin_service()
+    if not admin_service:
+        return []
+    
+    try:
+        results = admin_service.groups().list(userKey=email, maxResults=200).execute()
+        groups = results.get("groups", [])
+        return [g["email"].lower() for g in groups]
+    except Exception as e:
+        print(f"[Groups] Failed to fetch groups for {email}: {e}")
+        return []
+
+
+def assign_role_from_groups(email: str, groups: list[str]) -> str:
+    """
+    Determine the user's role based on their group memberships.
+    Admin groups take precedence over viewer groups.
+    Falls back to 'viewer' if no groups match.
+    """
+    groups_lower = [g.lower() for g in groups]
+    
+    # Check admin groups first
+    for admin_group in config.REQUIRED_ADMIN_GROUPS:
+        if admin_group in groups_lower:
+            return "admin"
+    
+    # Check viewer groups
+    for viewer_group in config.REQUIRED_VIEWER_GROUPS:
+        if viewer_group in groups_lower:
+            return "viewer"
+    
+    # Default to viewer if groups checking is enabled but no match
+    return "viewer"

@@ -89,6 +89,9 @@ AdminUser = Annotated[User, Depends(auth.require_role("admin"))]
 
 
 def _to_out(user: User) -> schemas.UserOut:
+    groups_list = []
+    if user.groups:
+        groups_list = [g.strip() for g in user.groups.split(',') if g.strip()]
     return schemas.UserOut(
         id=user.id, email=user.email, name=user.name, picture=user.picture,
         role=user.role, disabled=user.disabled,
@@ -96,6 +99,7 @@ def _to_out(user: User) -> schemas.UserOut:
         has_google=user.google_sub is not None,
         must_change_password=user.must_change_password,
         last_login_at=user.last_login_at,
+        groups=groups_list,
     )
 
 
@@ -117,6 +121,22 @@ async def google_login(body: schemas.GoogleLoginRequest, db: DbDep):
     """Google popup login. The frontend sends the `credential` from Google."""
     claims = auth.verify_google_id_token(body.credential)
     user = auth.authenticate_google(db, claims)
+    
+    # Fetch groups from Admin Directory API if enabled and service account configured
+    if config.GOOGLE_GROUPS_ENABLED:
+        try:
+            groups = auth.fetch_user_groups(user.email)
+            if groups:
+                # Assign role based on group membership
+                new_role = auth.assign_role_from_groups(groups)
+                user.role = new_role
+                # Store groups as comma-separated string
+                user.groups = ','.join(groups)
+                db.commit()
+        except Exception as e:
+            # Log error but don't fail login if groups fetch fails
+            print(f"Warning: Failed to fetch groups for {user.email}: {e}")
+    
     return schemas.TokenResponse(
         access_token=auth.create_access_token(user),
         must_change_password=user.must_change_password,
