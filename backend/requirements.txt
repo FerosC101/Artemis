@@ -7,3 +7,5 @@ bcrypt
 pydantic[email]
 email-validator
 python-dotenv
+httpx
+pytest
