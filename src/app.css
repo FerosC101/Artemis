@@ -86,6 +86,49 @@ h1 {
   line-height: 1.6;
 }
 
+.session-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.12), rgba(37, 99, 235, 0.08));
+  border: 1px solid rgba(59, 130, 246, 0.18);
+}
+
+.session-banner strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.session-banner p {
+  margin: 0;
+  color: #475569;
+  font-size: 0.92rem;
+}
+
+.message {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+.message-error {
+  color: #991b1b;
+  background: rgba(254, 226, 226, 0.96);
+  border: 1px solid rgba(239, 68, 68, 0.18);
+}
+
+.message-success {
+  color: #166534;
+  background: rgba(220, 252, 231, 0.96);
+  border: 1px solid rgba(34, 197, 94, 0.18);
+}
+
 .login-form {
   display: grid;
   gap: 14px;
@@ -138,6 +181,31 @@ h1 {
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
+.primary-button:disabled,
+.google-button:disabled,
+.secondary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
+  transform: none;
+}
+
+.secondary-button {
+  border: 0;
+  border-radius: 10px;
+  height: 42px;
+  padding: 0 14px;
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+
+.secondary-button:hover {
+  transform: translateY(-1px);
+  background: rgba(15, 23, 42, 0.09);
+}
+
 .primary-button:hover,
 .google-button:hover {
   transform: translateY(-1px);
@@ -173,6 +241,23 @@ h1 {
   color: white;
   font-weight: 800;
   background: linear-gradient(135deg, #4285f4 0%, #34a853 33%, #fbbc05 66%, #ea4335 100%);
+}
+
+.google-block {
+  display: grid;
+  gap: 10px;
+}
+
+.google-button-host {
+  display: flex;
+  justify-content: center;
+}
+
+.hint {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.9rem;
+  line-height: 1.5;
 }
 
 .divider {

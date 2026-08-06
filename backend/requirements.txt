@@ -1,7 +1,9 @@
-fastapi
+fastapi==0.115.8
+starlette==0.45.3
 uvicorn[standard]
 sqlalchemy
 pyjwt[crypto]
 bcrypt
 pydantic[email]
+email-validator
 python-dotenv
