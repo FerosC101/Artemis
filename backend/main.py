@@ -26,6 +26,7 @@ load_dotenv()  # must run before config is imported
 
 from fastapi import Depends, FastAPI, HTTPException, status  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import RedirectResponse  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -64,7 +65,15 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Artemis — Model Health Monitoring", version="0.3.0", lifespan=lifespan)
+app = FastAPI(
+    title="Artemis — Model Health Monitoring",
+    version="0.3.0",
+    description=(
+        "Authentication, user provisioning, and model health monitoring API "
+        "for the Artemis MLOps dashboard."
+    ),
+    lifespan=lifespan,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -132,6 +141,12 @@ async def change_password(body: schemas.ChangePasswordRequest, user: CurrentUser
     user.must_change_password = False
     db.commit()
     return {"detail": "Password updated"}
+
+
+@app.get("/swagger", include_in_schema=False)
+async def swagger_ui_alias():
+    """Compatibility alias for teams that ask for Swagger by name."""
+    return RedirectResponse(url="/docs")
 
 
 # ===========================================================================

@@ -23,7 +23,8 @@ uvicorn main:app --reload
 ```
 
 First start creates `artemis.db`, one admin account, and two demo models.
-Docs at <http://127.0.0.1:8000/docs>.
+Swagger docs at <http://127.0.0.1:8000/docs>. `/swagger` also redirects there
+for teams that use the Swagger name.
 
 The bootstrap admin has **no password** — sign in with Google, then provision
 everyone else from `POST /admin/users`.
@@ -69,6 +70,16 @@ removes that path entirely — an admin vouched for the address first.
 - Disabling an account takes effect immediately, not at token expiry
 - Admins cannot demote or disable themselves (no lockout of the last admin)
 - Metric submissions are append-only in `metric_readings`, attributed to a user
+
+## Tests
+
+```bash
+pip install -r requirements.txt
+pytest
+```
+
+The auth tests use a local test SQLite database and mock Google ID-token
+verification, so they do not call Google.
 
 ## Not done yet
 
