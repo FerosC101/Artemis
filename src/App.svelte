@@ -1,12 +1,18 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import Dashboard from './Dashboard.svelte';
+  import type { TokenResponse, User } from './types';
 
   declare global {
     interface Window {
       google?: {
         accounts?: {
           id?: {
-            initialize: (options: { client_id: string; callback: (response: { credential: string }) => void }) => void;
+            initialize: (options: {
+              client_id: string;
+              callback: (response: { credential: string }) => void;
+              ux_mode?: 'popup' | 'redirect';
+            }) => void;
             renderButton: (parent: HTMLElement, options: Record<string, unknown>) => void;
           };
         };
@@ -14,39 +20,19 @@
     }
   }
 
-  type User = {
-    id: number;
-    email: string;
-    name: string | null;
-    picture: string | null;
-    role: 'viewer' | 'admin';
-    disabled: boolean;
-    has_password: boolean;
-    has_google: boolean;
-    must_change_password: boolean;
-    last_login_at: string | null;
-  };
-
-  type TokenResponse = {
-    access_token: string;
-    token_type: string;
-    must_change_password: boolean;
-  };
-
-  const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000';
+  const apiBase = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '';
-  const features = ['Google sign in', 'JWT session handoff', 'FastAPI-ready frontend'];
+  const storageKey = 'artemis.access_token';
 
-  let email = 'test@example.com';
-  let password = 'TestPassword123!';
+  let email = '';
+  let password = '';
   let loading = false;
+  let restoringSession = true;
   let errorMessage = '';
   let successMessage = '';
   let accessToken = '';
   let currentUser: User | null = null;
   let googleButtonHost: HTMLDivElement | null = null;
-
-  const storageKey = 'artemis.access_token';
 
   async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`${apiBase}${path}`, {
@@ -165,6 +151,7 @@
 
     window.google.accounts.id.initialize({
       client_id: googleClientId,
+      ux_mode: 'popup',
       callback: ({ credential }) => {
         void signInWithGoogleCredential(credential);
       },
@@ -183,94 +170,99 @@
   function logout() {
     clearSession();
     successMessage = 'Signed out.';
+    void tick().then(() => loadGoogleIdentityServices());
   }
 
   onMount(() => {
     const savedToken = localStorage.getItem(storageKey);
     if (savedToken) {
       persistToken(savedToken);
-      void refreshMe(savedToken).catch(() => clearSession());
+      void refreshMe(savedToken)
+        .catch(() => clearSession())
+        .finally(() => {
+          restoringSession = false;
+        });
+    } else {
+      restoringSession = false;
     }
 
     void loadGoogleIdentityServices().catch((error) => {
       errorMessage = error instanceof Error ? error.message : 'Could not load Google sign-in.';
     });
   });
-
-  const joinFeatures = features.join(' · ');
 </script>
 
 <svelte:head>
-  <title>Artemis Sign In</title>
+  <title>Artemis</title>
 </svelte:head>
 
-<main class="shell">
-  <section class="card" aria-label="Login panel">
-    <div class="brand">
-      <div class="brand-mark">A</div>
-      <div>
-        <p class="eyebrow">Secure access</p>
-        <h1>{currentUser ? `Welcome, ${currentUser.name ?? currentUser.email}` : 'Sign in to continue'}</h1>
-      </div>
-    </div>
-
-    <p class="subtitle">{joinFeatures}</p>
-
-    {#if currentUser}
-      <div class="session-banner">
+{#if currentUser}
+  <Dashboard
+    {apiBase}
+    {accessToken}
+    user={currentUser}
+    onLogout={logout}
+    onSessionExpired={() => {
+      clearSession();
+      errorMessage = 'Session expired. Please sign in again.';
+    }}
+  />
+{:else}
+  <main class="auth-shell">
+    <section class="login-card" aria-label="Login panel">
+      <div class="brand">
+        <div class="brand-mark">A</div>
         <div>
-          <strong>{currentUser.email}</strong>
-          <p>{currentUser.role} · JWT session active</p>
+          <p class="eyebrow">Artemis</p>
+          <h1>{restoringSession ? 'Restoring session' : 'Sign in to continue'}</h1>
         </div>
-        <button class="secondary-button" type="button" onclick={logout}>Logout</button>
       </div>
-    {/if}
 
-    {#if errorMessage}
-      <div class="message message-error" role="alert">{errorMessage}</div>
-    {/if}
+      <p class="subtitle">Google OAuth, JWT sessions, and role-aware model monitoring.</p>
 
-    {#if successMessage}
-      <div class="message message-success" role="status">{successMessage}</div>
-    {/if}
+      {#if errorMessage}
+        <div class="message message-error" role="alert">{errorMessage}</div>
+      {/if}
 
-    <form class="login-form" onsubmit={handlePasswordSubmit}>
-      <label class="field">
-        <span>Email</span>
-        <input bind:value={email} type="email" name="email" placeholder="Enter your email" autocomplete="email" />
-      </label>
+      {#if successMessage}
+        <div class="message message-success" role="status">{successMessage}</div>
+      {/if}
 
-      <label class="field">
-        <span>Password</span>
-        <input bind:value={password} type="password" name="password" placeholder="Enter your password" autocomplete="current-password" />
-      </label>
+      <form class="login-form" onsubmit={handlePasswordSubmit}>
+        <label class="field">
+          <span>Email</span>
+          <input bind:value={email} type="email" name="email" placeholder="name@company.com" autocomplete="email" />
+        </label>
 
-      <div class="actions">
-        <button class="primary-button" type="submit" disabled={loading}>
-          {loading ? 'Signing in…' : 'Sign in with password'}
+        <label class="field">
+          <span>Password</span>
+          <input bind:value={password} type="password" name="password" placeholder="Password" autocomplete="current-password" />
+        </label>
+
+        <button class="primary-button" type="submit" disabled={loading || restoringSession}>
+          {loading ? 'Signing in...' : 'Sign in with password'}
         </button>
-      </div>
-    </form>
+      </form>
 
-    <div class="divider" aria-hidden="true">
-      <span></span>
-      <span>or</span>
-      <span></span>
-    </div>
-
-    {#if googleClientId}
-      <div class="google-block">
-        <div class="google-button-host" bind:this={googleButtonHost}></div>
-        <p class="hint">Google SSO verifies the ID token in FastAPI and returns the same JWT session.</p>
+      <div class="divider" aria-hidden="true">
+        <span></span>
+        <span>or</span>
+        <span></span>
       </div>
-    {:else}
-      <button class="google-button" type="button" disabled>
-        <span class="google-icon" aria-hidden="true">G</span>
-        Set VITE_GOOGLE_CLIENT_ID to enable Google sign-in
-      </button>
-    {/if}
-  </section>
-</main>
+
+      {#if googleClientId}
+        <div class="google-block">
+          <div class="google-button-host" bind:this={googleButtonHost}></div>
+        </div>
+      {:else}
+        <button class="google-button" type="button" disabled>
+          <span class="google-icon" aria-hidden="true">G</span>
+          Set VITE_GOOGLE_CLIENT_ID to enable Google sign-in
+        </button>
+      {/if}
+    </section>
+  </main>
+{/if}
 
 <svelte:window onkeydown={(event) => {
   if (event.key === 'Escape') {
