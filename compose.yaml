@@ -1,0 +1,88 @@
+# Artemis — local development stack for Podman.
+#
+#   podman compose up --build
+#
+# `podman compose` is a wrapper that hands this file to whichever provider is
+# installed (podman-compose, or docker-compose in podman-compatibility mode).
+# `podman-compose up --build` works too. There is no `version:` key: it is
+# obsolete in the Compose Spec and current tooling warns about it.
+#
+# Before the first run:
+#
+#   cp .env.example backend/.env     # then fill in SECRET_KEY, GOOGLE_CLIENT_ID,
+#                                    # BOOTSTRAP_ADMIN_EMAIL
+#   cp .env.example .env             # VITE_GOOGLE_CLIENT_ID for the frontend
+#
+# backend/.env is required and is not in git. If it is missing, compose fails
+# with an env_file error rather than the backend's own "Missing required
+# environment variable" message — check that file first.
+#
+# NOT YET RUN: Podman is not installed on the machine this was written on, so
+# this file is unexecuted. See README.md.
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Containerfile
+    # `dockerfile:` is the Compose Spec key name and points at a file called
+    # Containerfile. Podman would find Containerfile on its own; naming it
+    # explicitly keeps the file working if the provider is docker-compose.
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./backend/.env
+    environment:
+      # Overrides whatever backend/.env says, because these two values are
+      # properties of the container, not of the developer's machine.
+      DATABASE_URL: sqlite:////data/artemis.db
+      # Four slashes: sqlite:/// is a relative path, sqlite://// is absolute.
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+    volumes:
+      - artemis-db:/data
+      # Source bind-mount so --reload picks up edits. Add :z on SELinux hosts
+      # (Fedora, RHEL) or the container cannot read the mount; on Windows and
+      # macOS the flag is unnecessary.
+      - ./backend:/app
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    healthcheck:
+      # Uses the stdlib rather than curl, which is not in python:slim.
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:8000/health')
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Containerfile
+    ports:
+      - "5173:5173"
+    environment:
+      # This URL is resolved by the browser on the host, not by the frontend
+      # container, so it must be a host address. Using the service name
+      # `backend` here would fail: the browser cannot resolve it.
+      #
+      # localhost everywhere, not a mix of localhost and 127.0.0.1 — they are
+      # different origins to both CORS and Google (CONTRACT.md section 7).
+      VITE_API_BASE_URL: http://localhost:8000
+      # Read from the root .env by compose interpolation; empty is valid and
+      # disables the Google button.
+      VITE_GOOGLE_CLIENT_ID: ${VITE_GOOGLE_CLIENT_ID:-}
+    volumes:
+      # Only the source, not the whole tree: a bind mount of . would shadow
+      # /app/node_modules from the image and the dev server would not start.
+      - ./src:/app/src
+      - ./index.html:/app/index.html
+      - ./vite.config.ts:/app/vite.config.ts
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  artemis-db:

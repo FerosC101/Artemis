@@ -1,0 +1,29 @@
+# Artemis backend — FastAPI + SQLite, for local development.
+#
+# Image names are fully qualified (docker.io/library/...) on purpose. Podman
+# has no implicit default registry: with an unqualified name it either consults
+# registries.conf or fails on short-name resolution, which is a confusing first
+# error for someone who just cloned the repo.
+FROM docker.io/library/python:3.12-slim
+
+# Python 3.12 rather than the 3.14 on the dev machine: every dependency here
+# (bcrypt, cryptography, uvloop, httptools) ships prebuilt manylinux wheels for
+# 3.12, so the image builds without a compiler toolchain.
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+# The SQLite file lives on a volume, not in the image layer, so it survives
+# `podman compose down`. compose.yaml points DATABASE_URL here.
+RUN mkdir -p /data
+
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,0 +1,23 @@
+[Unit]
+Description=Artemis — check for failed logins and permission errors
+Documentation=file:/opt/artemis/DEPLOYMENT.md
+
+[Service]
+Type=oneshot
+User=artemis
+WorkingDirectory=/opt/artemis
+ExecStart=/opt/artemis/ops/check-auth-failures.sh
+
+# Thresholds. Tune these against a week of real traffic before trusting them;
+# the defaults are guesses, and an alert that cries wolf gets muted, which is
+# worse than no alert at all.
+Environment=WINDOW=15m
+Environment=FAILED_LOGIN_THRESHOLD=20
+Environment=PERMISSION_ERROR_THRESHOLD=10
+Environment=CONTAINER=artemis-backend-1
+
+# The script exits non-zero when a threshold is crossed. That marks the unit
+# failed, which is what OnFailure hangs off. Everything the script printed is
+# already in the journal:
+#   journalctl -u artemis-auth-alert.service --since -1d
+OnFailure=artemis-auth-alert-notify@%n.service

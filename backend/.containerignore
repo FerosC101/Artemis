@@ -1,0 +1,22 @@
+# Backend build context (./backend).
+
+.env
+.env.*
+!.env.example
+
+# a private key that can impersonate users across a Workspace domain —
+# it must never end up in an image layer
+google-service-account.json
+*-service-account.json
+*.pem
+*.p12
+
+# local database state; the container gets a fresh one on a volume
+*.db
+*.db-journal
+
+__pycache__
+*.pyc
+.pytest_cache
+venv
+.venv
