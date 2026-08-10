@@ -28,7 +28,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 from jwt.exceptions import InvalidTokenError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 import config
@@ -38,27 +38,54 @@ from database import User
 # Google API client will be lazy-loaded if Groups are enabled
 _admin_service = None
 
+class GroupsUnavailable(RuntimeError):
+    """The directory could not be consulted.
+
+    Deliberately distinct from "this user is in no groups". Group membership
+    gates login, so conflating the two turns a Google outage into a silent
+    lockout that looks like a permissions decision.
+    """
+
+
 def _get_admin_service():
-    """Lazy-load the Google Admin Directory API client."""
+    """Lazy-load the Google Admin Directory API client.
+
+    Raises GroupsUnavailable rather than returning None, so a misconfiguration
+    surfaces as an error instead of as an empty group list.
+    """
     global _admin_service
     if _admin_service is not None:
         return _admin_service
-    if not config.GOOGLE_GROUPS_ENABLED or not config.GOOGLE_SERVICE_ACCOUNT_KEY_PATH:
-        return None
+    if not config.GOOGLE_SERVICE_ACCOUNT_KEY_PATH:
+        raise GroupsUnavailable("GOOGLE_SERVICE_ACCOUNT_KEY_PATH is not set")
+    if not config.GOOGLE_ADMIN_SUBJECT:
+        raise GroupsUnavailable("GOOGLE_ADMIN_SUBJECT is not set")
     try:
         from google.oauth2 import service_account
         from googleapiclient.discovery import build
-        
-        scope = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
+
+        # groups().list(userKey=...) needs group.readonly. The member.readonly
+        # scope alone returns 403: it covers reading the members of a known
+        # group, not listing the groups a user belongs to.
+        scopes = [
+            "https://www.googleapis.com/auth/admin.directory.group.readonly",
+            "https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+        ]
         creds = service_account.Credentials.from_service_account_file(
             config.GOOGLE_SERVICE_ACCOUNT_KEY_PATH,
-            scopes=[scope],
-        )
+            scopes=scopes,
+        # A service account acting as itself has no directory to read.
+        # Domain-wide delegation lets it act as a real Workspace administrator;
+        # without .with_subject() every call returns 403.
+        ).with_subject(config.GOOGLE_ADMIN_SUBJECT)
         _admin_service = build("admin", "directory_v1", credentials=creds)
         return _admin_service
-    except Exception as e:
-        print(f"[Groups] Failed to initialize Admin API: {e}")
-        return None
+    except GroupsUnavailable:
+        raise
+    except Exception as exc:
+        raise GroupsUnavailable(
+            f"could not initialise the Admin Directory API: {exc}"
+        ) from exc
 
 # ---------------------------------------------------------------------------
 # PASSWORDS
@@ -219,10 +246,44 @@ def verify_google_id_token(id_token: str) -> dict[str, Any]:
     return claims
 
 
-def authenticate_google(db: Session, claims: dict[str, Any]) -> User:
+def _apply_group_role(db: Session, user: User, group_role: str) -> None:
+    """Set the role from group membership, but never remove the last admin.
+
+    PATCH /admin/users/{id} already refuses to leave the platform with no
+    administrator. The login path had no equivalent guard, so a renamed or
+    emptied admin group could demote everyone with no way back through the API.
+    """
+    if user.role == group_role:
+        return
+    if user.role == "admin" and group_role != "admin":
+        other_admins = db.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.role == "admin",
+                User.disabled.is_(False),
+                User.id != user.id,
+            )
+        )
+        if not other_admins:
+            print(
+                f"[Groups] Refusing to demote {user.email}: last remaining "
+                f"admin. Check REQUIRED_ADMIN_GROUPS."
+            )
+            return
+    user.role = group_role
+
+
+def authenticate_google(
+    db: Session, claims: dict[str, Any], *, group_role: str | None = None
+) -> User:
     """
     A verified Google identity is not permission to use this platform.
-    Anyone can create a Google account; only provisioned emails get in.
+
+    With Groups enabled the directory decides: `group_role` is the role implied
+    by membership, and a row is created on first sign-in. With Groups disabled
+    `group_role` is None, the users table decides, and an unprovisioned email
+    is refused.
     """
     if not claims.get("email_verified"):
         raise HTTPException(status_code=403, detail="Google email is not verified")
@@ -236,22 +297,33 @@ def authenticate_google(db: Session, claims: dict[str, Any]) -> User:
     if user is None:
         user = db.scalar(select(User).where(User.email == email))
         if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This account has not been provisioned. Ask an admin to add you.",
-            )
-        if user.google_sub is not None and user.google_sub != sub:
-            # Same email, different Google account. Refuse rather than guess.
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This email is already linked to a different Google account.",
-            )
-        user.google_sub = sub  # first Google sign-in: link it
+            if group_role is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This account has not been provisioned. Ask an admin to add you.",
+                )
+            # Group membership already authorised this person, so requiring an
+            # admin to hand-create the row as well would be busywork.
+            user = User(email=email, role=group_role, google_sub=sub)
+            db.add(user)
+            db.flush()
+        else:
+            if user.google_sub is not None and user.google_sub != sub:
+                # Same email, different Google account. Refuse rather than guess.
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This email is already linked to a different Google account.",
+                )
+            user.google_sub = sub  # first Google sign-in: link it
 
     if user.disabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account disabled")
 
-    # Refresh profile details, but never the role — a hand-set role must stick.
+    if group_role is not None:
+        _apply_group_role(db, user, group_role)
+
+    # Refresh profile details. The role is set above from group membership when
+    # Groups is enabled, and left alone entirely when it is not.
     user.name = claims.get("name") or user.name
     user.picture = claims.get("picture") or user.picture
     user.last_login_at = datetime.now(timezone.utc)
@@ -259,44 +331,62 @@ def authenticate_google(db: Session, claims: dict[str, Any]) -> User:
     return user
 
 
-def fetch_user_groups(email: str) -> list[str]:
+def enforce_workspace_domain(claims: dict[str, Any]) -> None:
+    """Refuse sign-ins from outside the Workspace domain.
+
+    `hd` is the hosted-domain claim Google puts on tokens issued to Workspace
+    accounts; personal accounts have none. Checked before any Admin API call
+    because it costs nothing, needs no service account, and means a directory
+    outage can only ever narrow access, never widen it.
     """
-    Fetch the user's Google Groups from the Admin Directory API.
-    Returns a list of group email addresses (lowercase).
+    if not config.GOOGLE_WORKSPACE_DOMAIN:
+        return
+    if (claims.get("hd") or "").lower() != config.GOOGLE_WORKSPACE_DOMAIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sign in with your {config.GOOGLE_WORKSPACE_DOMAIN} account.",
+        )
+
+
+def fetch_user_groups(email: str) -> list[str]:
+    """Group addresses this user belongs to, lowercased.
+
+    Raises GroupsUnavailable if the directory cannot be reached. It must never
+    return [] to mean "the lookup failed" — under the group-gated design that
+    is indistinguishable from "authorised for nothing".
     """
     if not config.GOOGLE_GROUPS_ENABLED:
         return []
-    
+
     admin_service = _get_admin_service()
-    if not admin_service:
-        return []
-    
     try:
         results = admin_service.groups().list(userKey=email, maxResults=200).execute()
-        groups = results.get("groups", [])
-        return [g["email"].lower() for g in groups]
-    except Exception as e:
-        print(f"[Groups] Failed to fetch groups for {email}: {e}")
-        return []
+    except Exception as exc:
+        raise GroupsUnavailable(f"group lookup failed for {email}: {exc}") from exc
+    return [g["email"].lower() for g in results.get("groups", []) if g.get("email")]
 
 
-def assign_role_from_groups(email: str, groups: list[str]) -> str:
+def assign_role_from_groups(email: str, groups: list[str]) -> str | None:
+    """The role implied by group membership, or None if nothing matches.
+
+    None means "not authorised" and must be treated as a refusal. Returning a
+    default role here is what previously demoted hand-set admins to viewer.
+
+    BOOTSTRAP_ADMIN_EMAIL is always admin regardless of membership: it is the
+    break-glass account, and without it one mistyped group name locks out
+    everybody, including the only person who could correct the group names.
     """
-    Determine the user's role based on their group memberships.
-    Admin groups take precedence over viewer groups.
-    Falls back to 'viewer' if no groups match.
-    """
-    groups_lower = [g.lower() for g in groups]
-    
-    # Check admin groups first
+    if config.BOOTSTRAP_ADMIN_EMAIL and email.lower() == config.BOOTSTRAP_ADMIN_EMAIL:
+        return "admin"
+
+    groups_lower = {g.lower() for g in groups}
+
     for admin_group in config.REQUIRED_ADMIN_GROUPS:
         if admin_group in groups_lower:
             return "admin"
-    
-    # Check viewer groups
+
     for viewer_group in config.REQUIRED_VIEWER_GROUPS:
         if viewer_group in groups_lower:
             return "viewer"
-    
-    # Default to viewer if groups checking is enabled but no match
-    return "viewer"
+
+    return None

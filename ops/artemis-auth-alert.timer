@@ -1,0 +1,15 @@
+[Unit]
+Description=Run the Artemis auth check every 15 minutes
+
+[Timer]
+# First run 5 minutes after boot, then every 15 minutes. The interval must be
+# >= WINDOW in the .service, or gaps go unchecked; keep them equal.
+OnBootSec=5min
+OnUnitActiveSec=15min
+# Spread the wakeup slightly so it does not land on the same second as every
+# other timer on the box.
+RandomizedDelaySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

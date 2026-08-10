@@ -1,5 +1,18 @@
 .env
+
+# Google service account key — a private key that can impersonate users across
+# a Workspace domain. SETUP_GOOGLE_GROUPS.md tells you to drop it in the
+# project root; this keeps it out of git if it lands here instead.
+google-service-account.json
+*-service-account.json
+*.pem
+*.p12
+
 *.db
+*.db-journal
 __pycache__/
 *.pyc
+*.pyo
+venv/
 .venv/
+.pytest_cache/

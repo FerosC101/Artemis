@@ -38,6 +38,17 @@ GOOGLE_ISSUERS = {"https://accounts.google.com", "accounts.google.com"}
 # --- Google Groups ---------------------------------------------------------
 GOOGLE_GROUPS_ENABLED = os.getenv("GOOGLE_GROUPS_ENABLED", "false").lower() == "true"
 GOOGLE_SERVICE_ACCOUNT_KEY_PATH = os.getenv("GOOGLE_SERVICE_ACCOUNT_KEY_PATH", "")
+
+# The Workspace domain every Google sign-in must belong to, checked against the
+# ID token's `hd` claim before any Admin API call is made. Personal accounts
+# carry no `hd` claim at all, so setting this excludes them without having to
+# name them. Blank disables the check.
+GOOGLE_WORKSPACE_DOMAIN = os.getenv("GOOGLE_WORKSPACE_DOMAIN", "").strip().lower()
+
+# The Workspace user the service account impersonates. Domain-wide delegation
+# authorises the service account to act as a real administrator; the Admin
+# Directory API rejects a service account acting as itself.
+GOOGLE_ADMIN_SUBJECT = os.getenv("GOOGLE_ADMIN_SUBJECT", "").strip().lower()
 REQUIRED_ADMIN_GROUPS = [
     g.strip().lower()
     for g in os.getenv("REQUIRED_ADMIN_GROUPS", "").split(",")

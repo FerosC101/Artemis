@@ -1,0 +1,28 @@
+# Frontend build context. Keeps secrets and local state out of the image and
+# keeps the context small. Podman reads .containerignore; it falls back to
+# .dockerignore if this file is absent.
+
+.git
+.github
+node_modules
+dist
+build
+
+# never bake secrets or local state into an image layer
+.env
+.env.*
+!.env.example
+google-service-account.json
+*-service-account.json
+*.pem
+*.p12
+*.db
+
+# the backend has its own build context
+backend
+
+__pycache__
+.pytest_cache
+.vscode
+.idea
+.DS_Store

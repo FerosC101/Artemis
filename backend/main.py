@@ -37,12 +37,37 @@ import schemas  # noqa: E402
 from database import MetricReading, MonitoredModel, User  # noqa: E402
 
 
+def _warn_if_bootstrap_admin_cannot_sign_in() -> None:
+    """Catch the configuration that strands the break-glass admin.
+
+    The bootstrap admin is created with no password, so Google is its only way
+    in. But the domain check rejects any account without a matching `hd`
+    claim, and it runs before the group break-glass applies. Point
+    BOOTSTRAP_ADMIN_EMAIL at an address outside the Workspace domain and that
+    account can never sign in by either method — on a fresh database that
+    means nobody can, because there is no public signup.
+    """
+    domain = config.GOOGLE_WORKSPACE_DOMAIN
+    email = config.BOOTSTRAP_ADMIN_EMAIL
+    if not domain or not email:
+        return
+    if not email.endswith("@" + domain):
+        print(
+            f"[config] WARNING: BOOTSTRAP_ADMIN_EMAIL ({email}) is outside "
+            f"GOOGLE_WORKSPACE_DOMAIN ({domain}). That account is created "
+            f"without a password and will be refused at the domain check, so "
+            f"it cannot sign in at all. Use an @{domain} address, or give it "
+            f"a password before enabling the domain check."
+        )
+
+
 def bootstrap() -> None:
     """
     On an empty database, create the first admin and two demo models so there
     is something to log into. Does nothing once any user exists.
     """
     database.create_tables()
+    _warn_if_bootstrap_admin_cannot_sign_in()
     with database.SessionLocal() as db:
         if db.scalar(select(User).limit(1)) is None and config.BOOTSTRAP_ADMIN_EMAIL:
             db.add(User(email=config.BOOTSTRAP_ADMIN_EMAIL, role="admin", name="Bootstrap Admin"))
@@ -120,23 +145,42 @@ async def login(body: schemas.LoginRequest, db: DbDep):
 async def google_login(body: schemas.GoogleLoginRequest, db: DbDep):
     """Google popup login. The frontend sends the `credential` from Google."""
     claims = auth.verify_google_id_token(body.credential)
-    user = auth.authenticate_google(db, claims)
-    
-    # Fetch groups from Admin Directory API if enabled and service account configured
-    if config.GOOGLE_GROUPS_ENABLED:
-        try:
-            groups = auth.fetch_user_groups(user.email)
-            if groups:
-                # Assign role based on group membership
-                new_role = auth.assign_role_from_groups(groups)
-                user.role = new_role
-                # Store groups as comma-separated string
-                user.groups = ','.join(groups)
-                db.commit()
-        except Exception as e:
-            # Log error but don't fail login if groups fetch fails
-            print(f"Warning: Failed to fetch groups for {user.email}: {e}")
-    
+
+    if not config.GOOGLE_GROUPS_ENABLED:
+        # Legacy path: the users table is the gate, roles are hand-set.
+        user = auth.authenticate_google(db, claims)
+        return schemas.TokenResponse(
+            access_token=auth.create_access_token(user),
+            must_change_password=user.must_change_password,
+        )
+
+    # Group-gated path. Order matters: the domain check is free and needs no
+    # service account, so it runs before anything touches Google's API.
+    auth.enforce_workspace_domain(claims)
+    email = claims["email"].lower()
+
+    try:
+        groups = auth.fetch_user_groups(email)
+    except auth.GroupsUnavailable as exc:
+        # Fail closed, but say so. Returning "no groups" here would deny the
+        # login while implying the directory had answered.
+        print(f"[Groups] directory unavailable for {email}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not check your access groups right now. Try again shortly.",
+        )
+
+    group_role = auth.assign_role_from_groups(email, groups)
+    if group_role is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is not in a group that grants access to Artemis.",
+        )
+
+    user = auth.authenticate_google(db, claims, group_role=group_role)
+    user.groups = ",".join(groups)
+    db.commit()
+
     return schemas.TokenResponse(
         access_token=auth.create_access_token(user),
         must_change_password=user.must_change_password,
